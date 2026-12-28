@@ -105,7 +105,7 @@ struct Ws { s: TcpStream, tick: u32 }
 impl Ws {
     fn connect() -> Option<Ws> {
         let mut s = TcpStream::connect(("127.0.0.1", PORT)).ok()?;
-        s.set_read_timeout(Some(Duration::from_millis(500))).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
         let key = STANDARD.encode([7u8; 16]);
         s.write_all(format!("GET /debugger HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes()).ok()?;
         let mut buf = vec![0u8; 4096];
@@ -146,7 +146,8 @@ impl Ws {
         self.tick += 1;
         let t = format!("t{}", self.tick);
         self.send(&format!("{{\"event\":\"memory.read\",\"address\":{addr},\"size\":{size},\"ticket\":\"{t}\"}}")).ok()?;
-        for _ in 0..5 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
             let m = self.recv()?;
             if m.contains(&format!("\"ticket\":\"{t}\"")) {
                 if m.contains("\"event\":\"error\"") { return None; }
