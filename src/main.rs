@@ -37,7 +37,8 @@ fn name_for(tmpl: u32, id: u16, max: u16) -> String {
         0x09BDB6B0 => "Velociprey".into(), // live: same tmpl/id/HP is Giaprey in snow areas; Velociprey elsewhere (area-dependent)
         0x09BE3150 if max >= 300 => "Velocidrome".into(), // verified live: 839 HP specimen
         0x09BE3150 => "Velociprey".into(),
-        0x09BDC370 => "Vespoid".into(),
+        0x09BDC370 if max < 100 => "Hornetaur".into(), // verified live: ground specimens at 40-50 HP
+        0x09BDC370 => "Vespoid".into(), // flying specimens at 100 HP
         0x09D2CA30 => "Khezu".into(),
         0x09BE4180 => "Giadrome".into(), // verified live: id 32, 839 HP specimen
         0x09BD9BF8 => "Aptonoth".into(), // verified live: id 28, 88-121 HP herbivores, not Popo
@@ -53,6 +54,7 @@ fn name_for(tmpl: u32, id: u16, max: u16) -> String {
             19 => "Bullfango".into(),
             34 if max < 400 => "Conga".into(),
             34 => "Congalala".into(),
+            24 if max < 100 => "Hornetaur".into(),
             24 => "Vespoid".into(),
             16 => "Felyne Forager".into(),
             23 => "Pointed Ears NPC".into(),
