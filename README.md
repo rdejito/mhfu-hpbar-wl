@@ -4,11 +4,14 @@ Live Monster Hunter Freedom Unite (ULUS10391) HP overlay for PPSSPP on
 Wayland. GTK4 + wlr layer-shell window; reads monster HP via PPSSPP's
 WebSocket remote debugger (port 45593), polling once per second.
 
-- Boss bar: the large monster with the highest max HP (>= threshold,
-  default 400; Giadrome/Velocidrome always count as bosses).
-- Small-mob window below it: up to 6 monsters under the threshold.
+- Boss bar: the first large monster **by name** (Bulldrome, Congalala,
+  Blangonga, Velocidrome, Giadrome, Khezu; Giadrome/Velocidrome are
+  semi-bosses at any HP). Known small mobs are never bosses, however
+  high their HP scales at high rank. For still-unmapped species
+  (`Monster #id`), max HP >= 400 is used as a last-resort guess.
+- Small-mob window below it: up to 6 non-boss monsters.
 - Right-click either overlay window to open Settings (quit is in there);
-  or launch with `--settings`. Settings (poll interval, boss threshold,
+  or launch with `--settings`. Settings (poll interval,
   small-window toggle) persist to `~/.config/mhfu-hpbar/config.txt`.
 
 ## Build & run
@@ -33,6 +36,5 @@ Notes from that list:
   only be validated against the specific quest, not the monster alone.
 - Elder dragons (and HR6/HR9 Fatalis variants) carry damage over between
   quests but never drop below 20% of max HP.
-- Giadrome (320 HP) and Velocidrome (360 HP) in village quests fall
-  below the 400-HP boss cutoff, but are treated as bosses (semi-bosses)
-  regardless of HP.
+- Giadrome (320 HP) and Velocidrome (360 HP) in village quests are
+  semi-bosses: treated as bosses by name regardless of HP.

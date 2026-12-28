@@ -27,8 +27,8 @@ const H: f64 = 64.0;
 
 // ---------- settings (persisted to ~/.config/mhfu-hpbar/config.txt) ----------
 #[derive(Clone, Copy)]
-struct Cfg { poll_secs: u32, threshold: u16, show_small: bool }
-const DEFAULT_CFG: Cfg = Cfg { poll_secs: 1, threshold: 400, show_small: true };
+struct Cfg { poll_secs: u32, show_small: bool }
+const DEFAULT_CFG: Cfg = Cfg { poll_secs: 1, show_small: true };
 
 fn cfg_path() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/mhfu-hpbar/config.txt"))
@@ -41,7 +41,6 @@ fn load_cfg() -> Cfg {
                 let Some((k, v)) = line.split_once('=') else { continue };
                 match (k.trim(), v.trim()) {
                     ("poll_secs", v) => if let Ok(n) = v.parse::<u32>() { c.poll_secs = n.clamp(1, 5); },
-                    ("threshold", v) => if let Ok(n) = v.parse::<u16>() { c.threshold = n.clamp(200, 1000); },
                     ("show_small", v) => c.show_small = v == "true",
                     _ => {}
                 }
@@ -53,7 +52,7 @@ fn load_cfg() -> Cfg {
 fn save_cfg(c: &Cfg) {
     if let Some(p) = cfg_path() {
         if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
-        let _ = std::fs::write(&p, format!("poll_secs={}\nthreshold={}\nshow_small={}\n", c.poll_secs, c.threshold, c.show_small));
+        let _ = std::fs::write(&p, format!("poll_secs={}\nshow_small={}\n", c.poll_secs, c.show_small));
     }
 }
 
@@ -190,28 +189,33 @@ fn poll(ws: &mut Option<Ws>) -> Option<Vec<Monster>> {
     Some(mons)
 }
 
-fn is_boss(m: &Monster, threshold: u16) -> bool {
-    // Boss = large monster (max HP >= threshold), plus Giadrome/Velocidrome as
-    // semi-bosses: per FAQ 79232 they can have <400 max HP (Giadrome 320,
-    // Velocidrome 360 in village quests) but still count as bosses.
-    m.max >= threshold || m.name == "Giadrome" || m.name == "Velocidrome"
+// Large monsters identified by name (incl. Giadrome/Velocidrome semi-bosses,
+/// which can be <400 HP in village quests per FAQ 79232). Known small mobs
+/// are never bosses regardless of HP — at high rank common-mob HP can pass
+/// 400, so HP alone must not decide boss-ness for named monsters.
+const LARGE_NAMES: &[&str] = &["Bulldrome", "Congalala", "Blangonga", "Velocidrome", "Giadrome", "Khezu"];
+
+fn is_boss(m: &Monster) -> bool {
+    LARGE_NAMES.contains(&m.name.as_str())
+        // Last resort for still-unmapped species only: large HP ~= large monster.
+        || (m.name.starts_with("Monster #") && m.max >= 400)
 }
 
-fn boss<'a>(mons: &'a [Monster], threshold: u16) -> Option<&'a Monster> {
-    mons.iter().find(|m| is_boss(m, threshold))
+fn boss(mons: &[Monster]) -> Option<&Monster> {
+    mons.iter().find(|m| is_boss(m))
 }
 
-fn small_mobs<'a>(mons: &'a [Monster], threshold: u16) -> Vec<&'a Monster> {
-    mons.iter().filter(|m| !is_boss(m, threshold) && m.cur > 0).collect()
+fn small_mobs(mons: &[Monster]) -> Vec<&Monster> {
+    mons.iter().filter(|m| !is_boss(m) && m.cur > 0).collect()
 }
 
-fn draw(cr: &gtk4::cairo::Context, mons: &[Monster], threshold: u16) {
+fn draw(cr: &gtk4::cairo::Context, mons: &[Monster]) {
     cr.set_operator(gtk4::cairo::Operator::Source);
     cr.set_source_rgba(0.05, 0.05, 0.06, 0.82);
     cr.paint().ok();
     cr.set_operator(gtk4::cairo::Operator::Over);
     let (mut frac, mut col, mut text) = (0.0f64, (0.88, 0.32, 0.32), "waiting for PPSSPP / no boss".to_string());
-    if let Some(m) = boss(mons, threshold) {
+    if let Some(m) = boss(mons) {
         frac = m.cur as f64 / m.max as f64;
         col = if frac > 0.5 { (0.88, 0.32, 0.32) } else if frac > 0.25 { (0.88, 0.66, 0.32) } else { (0.32, 0.78, 0.47) };
         let cap = if m.cur > 0 && frac <= 0.25 { "  CAPTURE" } else { "" };
@@ -236,14 +240,14 @@ fn draw(cr: &gtk4::cairo::Context, mons: &[Monster], threshold: u16) {
     cr.show_text(&text).ok();
 }
 
-fn draw_small(cr: &gtk4::cairo::Context, mons: &[Monster], threshold: u16) {
+fn draw_small(cr: &gtk4::cairo::Context, mons: &[Monster]) {
     cr.set_operator(gtk4::cairo::Operator::Source);
     cr.set_source_rgba(0.05, 0.05, 0.06, 0.82);
     cr.paint().ok();
     cr.set_operator(gtk4::cairo::Operator::Over);
     cr.set_source_rgb(0.95, 0.95, 0.95);
     cr.select_font_face("JetBrains Mono", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
-    let small = small_mobs(mons, threshold);
+    let small = small_mobs(mons);
     if small.is_empty() {
         cr.set_font_size(11.0);
         cr.move_to(10.0, 24.0);
@@ -313,7 +317,6 @@ fn main() {
 
         let cfg0 = load_cfg();
         let poll_secs = Rc::new(Cell::new(cfg0.poll_secs));
-        let threshold = Rc::new(Cell::new(cfg0.threshold));
         let show_small = Rc::new(Cell::new(cfg0.show_small));
         let ws_shared: Rc<RefCell<Option<Ws>>> = Rc::new(RefCell::new(None));
         let backoff_shared: Rc<Cell<u32>> = Rc::new(Cell::new(0));
@@ -324,8 +327,7 @@ fn main() {
         area.set_content_width(W as i32);
         area.set_content_height(H as i32);
         let st = state.clone();
-        let th = threshold.clone();
-        area.set_draw_func(move |_, cr, _, _| draw(cr, &st.borrow(), th.get()));
+        area.set_draw_func(move |_, cr, _, _| draw(cr, &st.borrow()));
         window.set_child(Some(&area));
 
         // second window: small monsters, below the boss bar
@@ -352,8 +354,7 @@ fn main() {
         area_s.set_content_width(W as i32);
         area_s.set_content_height(200);
         let st2 = state.clone();
-        let th2 = threshold.clone();
-        area_s.set_draw_func(move |_, cr, _, _| draw_small(cr, &st2.borrow(), th2.get()));
+        area_s.set_draw_func(move |_, cr, _, _| draw_small(cr, &st2.borrow()));
         window2.set_child(Some(&area_s));
 
 
@@ -368,44 +369,33 @@ fn main() {
         status_label.set_xalign(0.0);
         vbox.append(&status_label);
 
-        let save = |poll_secs: &Rc<Cell<u32>>, threshold: &Rc<Cell<u16>>, show_small: &Rc<Cell<bool>>| {
-            save_cfg(&Cfg { poll_secs: poll_secs.get(), threshold: threshold.get(), show_small: show_small.get() });
+        let save = |poll_secs: &Rc<Cell<u32>>, show_small: &Rc<Cell<bool>>| {
+            save_cfg(&Cfg { poll_secs: poll_secs.get(), show_small: show_small.get() });
         };
         vbox.append(&gtk4::Label::new(Some("Poll interval (seconds):")));
         let poll_adj = gtk4::Adjustment::new(poll_secs.get() as f64, 1.0, 5.0, 1.0, 1.0, 0.0);
         let poll_scale = gtk4::Scale::new(gtk4::Orientation::Horizontal, Some(&poll_adj));
         poll_scale.set_draw_value(true);
         {
-            let poll_secs_c = poll_secs.clone(); let th_c = threshold.clone(); let ss_c = show_small.clone();
+            let poll_secs_c = poll_secs.clone(); let ss_c = show_small.clone();
             poll_scale.connect_value_changed(move |sc| {
                 poll_secs_c.set(sc.value().round() as u32);
-                save(&poll_secs_c, &th_c, &ss_c);
+                save(&poll_secs_c, &ss_c);
             });
         }
         vbox.append(&poll_scale);
 
-        vbox.append(&gtk4::Label::new(Some("Boss threshold (max HP ≥):")));
-        let th_adj = gtk4::Adjustment::new(threshold.get() as f64, 200.0, 1000.0, 50.0, 50.0, 0.0);
-        let th_spin = gtk4::SpinButton::new(Some(&th_adj), 50.0, 0);
-        {
-            let poll_secs_c = poll_secs.clone(); let th_c = threshold.clone(); let ss_c = show_small.clone();
-            th_spin.connect_value_changed(move |sb| {
-                th_c.set(sb.value() as u16);
-                save(&poll_secs_c, &th_c, &ss_c);
-            });
-        }
-        vbox.append(&th_spin);
 
         let small_check = gtk4::CheckButton::with_label("Show small-monster window");
         small_check.set_active(show_small.get());
         {
-            let poll_secs_c = poll_secs.clone(); let th_c = threshold.clone(); let ss_c = show_small.clone();
+            let poll_secs_c = poll_secs.clone(); let ss_c = show_small.clone();
             let w2 = window2.clone();
             small_check.connect_toggled(move |cb| {
                 let on = cb.is_active();
                 ss_c.set(on);
                 w2.set_visible(on);
-                save(&poll_secs_c, &th_c, &ss_c);
+                save(&poll_secs_c, &ss_c);
             });
         }
         vbox.append(&small_check);
