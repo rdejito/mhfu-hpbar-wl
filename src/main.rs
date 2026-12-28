@@ -280,7 +280,7 @@ fn main() {
     app.connect_activate(move |app| {
         // Make window background transparent so Cairo alpha shows through.
         let provider = gtk4::CssProvider::new();
-        provider.load_from_data("window { background-color: transparent; background-image: none; }");
+        provider.load_from_data(".hpbar-overlay { background-color: transparent; background-image: none; }");
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -290,6 +290,7 @@ fn main() {
         }
 
         let window = gtk4::ApplicationWindow::new(app);
+        window.add_css_class("hpbar-overlay");
         window.init_layer_shell();
         window.set_layer(Layer::Overlay);
         window.set_keyboard_mode(KeyboardMode::None);
@@ -329,6 +330,7 @@ fn main() {
 
         // second window: small monsters, below the boss bar
         let window2 = gtk4::ApplicationWindow::new(app);
+        window2.add_css_class("hpbar-overlay");
         window2.init_layer_shell();
         window2.set_layer(Layer::Overlay);
         window2.set_keyboard_mode(KeyboardMode::None);
