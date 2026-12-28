@@ -30,6 +30,6 @@ Notes from that list:
   only be validated against the specific quest, not the monster alone.
 - Elder dragons (and HR6/HR9 Fatalis variants) carry damage over between
   quests but never drop below 20% of max HP.
-- Large monsters below this overlay's 400-HP boss cutoff exist
-  (Giadrome 320 HP, Velocidrome 360 HP in village quests); in those
-  quests they appear in the small-mob window instead of the boss bar.
+- Giadrome (320 HP) and Velocidrome (360 HP) in village quests fall
+  below the 400-HP boss cutoff, but are treated as bosses (semi-bosses)
+  regardless of HP.

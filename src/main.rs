@@ -33,9 +33,9 @@ fn name_for(tmpl: u32, id: u16, max: u16) -> String {
         0x09BF1940 => "Congalala".into(),
         0x09BEF380 if max >= 400 => "Blangonga".into(),
         0x09BEF380 => "Blango".into(),
-        0x09BDB6B0 if max >= 400 => "Velocidrome".into(),
+        0x09BDB6B0 if max >= 300 => "Velocidrome".into(),
         0x09BDB6B0 => "Velociprey".into(),
-        0x09BE3150 if max >= 400 => "Velocidrome".into(),
+        0x09BE3150 if max >= 300 => "Velocidrome".into(),
         0x09BE3150 => "Velociprey".into(),
         0x09BDC370 => "Vespoid".into(),
         0x09D2CA30 => "Khezu".into(),
@@ -156,13 +156,19 @@ fn poll(ws: &mut Option<Ws>) -> Option<Vec<Monster>> {
     Some(mons)
 }
 
+fn is_boss(m: &Monster) -> bool {
+    // Boss = large monster (max HP >= 400), plus Giadrome/Velocidrome as
+    // semi-bosses: per FAQ 79232 they can have <400 max HP (Giadrome 320,
+    // Velocidrome 360 in village quests) but still count as bosses.
+    m.max >= 400 || m.name == "Giadrome" || m.name == "Velocidrome"
+}
+
 fn boss(mons: &[Monster]) -> Option<&Monster> {
-    // boss = a large monster only (max HP >= 400); small mobs never qualify
-    mons.iter().find(|m| m.max >= 400)
+    mons.iter().find(|m| is_boss(m))
 }
 
 fn small_mobs(mons: &[Monster]) -> Vec<&Monster> {
-    mons.iter().filter(|m| m.max < 400 && m.cur > 0).collect()
+    mons.iter().filter(|m| !is_boss(m) && m.cur > 0).collect()
 }
 
 fn draw(cr: &gtk4::cairo::Context, mons: &[Monster]) {
