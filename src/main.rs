@@ -42,8 +42,7 @@ fn name_for(tmpl: u32, id: u16, max: u16) -> String {
         0x09BE6D10 => "Ice Block".into(),
         0x09BD53D8 if max < 80 => "Mosswine".into(),
         0x09BD53D8 => "Bullfango".into(),
-        0x09BD4598 if max < 60 => "Kelbi".into(),
-        0x09BD4598 => "Anteka".into(),
+        0x09BD4598 => "Anteka".into(), // verified live: 27 HP specimens are Anteka, not Kelbi
         _ => match id {
             // Fallback by family id (+0x1A4) for unmapped templates.
             2 => "Ice Block".into(),
@@ -58,7 +57,6 @@ fn name_for(tmpl: u32, id: u16, max: u16) -> String {
             42 => "Hermitaur".into(),
             48 => "Khezu".into(),
             28 => "Popo".into(),
-            26 if max < 60 => "Kelbi".into(),
             26 => "Anteka".into(),
             _ => format!("Monster #{id}"),
         },
