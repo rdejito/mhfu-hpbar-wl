@@ -35,7 +35,7 @@ fn name_for(tmpl: u32, id: u16, max: u16) -> String {
         0x09BEF380 => "Blango".into(),
         0x09BDB6B0 if max >= 300 => "Velocidrome".into(),
         0x09BDB6B0 => "Giaprey".into(), // verified live: 24 HP specimens are Giaprey, not Velociprey
-        0x09BE3150 if max >= 300 => "Velocidrome".into(),
+        0x09BE3150 if max >= 300 => "Velocidrome".into(), // verified live: 839 HP specimen
         0x09BE3150 => "Velociprey".into(),
         0x09BDC370 => "Vespoid".into(),
         0x09D2CA30 => "Khezu".into(),
