@@ -10,6 +10,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use gtk4::{glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::rc::Rc;
@@ -103,7 +105,7 @@ struct Ws { s: TcpStream, tick: u32 }
 impl Ws {
     fn connect() -> Option<Ws> {
         let mut s = TcpStream::connect(("127.0.0.1", PORT)).ok()?;
-        s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+        s.set_read_timeout(Some(Duration::from_millis(500))).ok()?;
         let key = STANDARD.encode([7u8; 16]);
         s.write_all(format!("GET /debugger HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes()).ok()?;
         let mut buf = vec![0u8; 4096];
@@ -144,7 +146,7 @@ impl Ws {
         self.tick += 1;
         let t = format!("t{}", self.tick);
         self.send(&format!("{{\"event\":\"memory.read\",\"address\":{addr},\"size\":{size},\"ticket\":\"{t}\"}}")).ok()?;
-        for _ in 0..50 {
+        for _ in 0..5 {
             let m = self.recv()?;
             if m.contains(&format!("\"ticket\":\"{t}\"")) {
                 if m.contains("\"event\":\"error\"") { return None; }
@@ -318,8 +320,8 @@ fn main() {
         let cfg0 = load_cfg();
         let poll_secs = Rc::new(Cell::new(cfg0.poll_secs));
         let show_small = Rc::new(Cell::new(cfg0.show_small));
-        let ws_shared: Rc<RefCell<Option<Ws>>> = Rc::new(RefCell::new(None));
-        let backoff_shared: Rc<Cell<u32>> = Rc::new(Cell::new(0));
+        let poll_atomic = Arc::new(AtomicU32::new(cfg0.poll_secs));
+        let reconnect_flag = Arc::new(AtomicBool::new(false));
         let status_text: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
 
         let state: Rc<RefCell<Vec<Monster>>> = Rc::new(RefCell::new(Vec::new()));
@@ -377,9 +379,11 @@ fn main() {
         let poll_scale = gtk4::Scale::new(gtk4::Orientation::Horizontal, Some(&poll_adj));
         poll_scale.set_draw_value(true);
         {
-            let poll_secs_c = poll_secs.clone(); let ss_c = show_small.clone();
+            let poll_secs_c = poll_secs.clone(); let ss_c = show_small.clone(); let pa_c = poll_atomic.clone();
             poll_scale.connect_value_changed(move |sc| {
-                poll_secs_c.set(sc.value().round() as u32);
+                let v = sc.value().round() as u32;
+                poll_secs_c.set(v);
+                pa_c.store(v, Ordering::SeqCst);
                 save(&poll_secs_c, &ss_c);
             });
         }
@@ -403,11 +407,8 @@ fn main() {
         let btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let reconnect_btn = gtk4::Button::with_label("Reconnect now");
         {
-            let ws_c = ws_shared.clone(); let bo_c = backoff_shared.clone();
-            reconnect_btn.connect_clicked(move |_| {
-                *ws_c.borrow_mut() = None;
-                bo_c.set(0);
-            });
+            let rf_c = reconnect_flag.clone();
+            reconnect_btn.connect_clicked(move |_| rf_c.store(true, Ordering::SeqCst));
         }
         let quit_btn = gtk4::Button::with_label("Quit");
         {
@@ -433,42 +434,50 @@ fn main() {
         if show_small.get() { window2.present(); }
         if start_settings { settings.present(); }
 
-        // 1s tick; actual PPSSPP poll every `poll_secs` -> redraw only on change
-        let area2 = area.clone();
-        let area_s2 = area_s.clone();
-        let ws_t = ws_shared.clone();
-        let bo_t = backoff_shared.clone();
-        let poll_t = poll_secs.clone();
+        // Poll PPSSPP on a background thread so a wedged debugger read can
+        // never freeze the GTK main thread (window "not responding").
+        let (tx, rx) = std::sync::mpsc::channel::<Option<Vec<Monster>>>();
+        {
+            let poll_atomic_t = poll_atomic.clone();
+            let reconnect_t = reconnect_flag.clone();
+            std::thread::spawn(move || {
+                let mut ws: Option<Ws> = None;
+                let mut backoff: u32 = 0;
+                loop {
+                    if reconnect_t.swap(false, Ordering::SeqCst) { ws = None; backoff = 0; }
+                    // PPSSPP's debugger leaks a handler thread per abruptly-closed
+                    // connection, so never reconnect-storm: wait between retries.
+                    if backoff > 0 {
+                        backoff -= 1;
+                        if tx.send(None).is_err() { break; }
+                    } else {
+                        let m = poll(&mut ws);
+                        if m.is_none() { ws = None; backoff = 9; }
+                        if tx.send(m).is_err() { break; }
+                    }
+                    let secs = poll_atomic_t.load(Ordering::SeqCst).max(1) as u64;
+                    std::thread::sleep(Duration::from_secs(secs));
+                }
+            });
+        }
         let status_t = status_text.clone();
         let status_label_t = status_label.clone();
-        let mut tick: u32 = 0;
-        glib::timeout_add_seconds_local(1, move || {
-            // PPSSPP's debugger leaks a handler thread per abruptly-closed
-            // connection, so never reconnect-storm: on failure drop the
-            // socket and wait 10s before retrying (one persistent conn).
-            tick += 1;
-            if tick < poll_t.get() { return glib::ControlFlow::Continue; }
-            tick = 0;
-            let set_status = |txt: &str, status_t: &Rc<RefCell<String>>, lbl: &gtk4::Label| {
+        glib::timeout_add_local(Duration::from_millis(250), move || {
+            let mut latest: Option<Option<Vec<Monster>>> = None;
+            while let Ok(msg) = rx.try_recv() { latest = Some(msg); }
+            if let Some(msg) = latest {
+                let connected = msg.is_some();
+                let txt = if connected { "PPSSPP: connected" } else { "PPSSPP: not found (retrying)" };
                 if *status_t.borrow() != txt {
                     *status_t.borrow_mut() = txt.to_string();
-                    lbl.set_text(txt);
+                    status_label_t.set_text(txt);
                 }
-            };
-            if bo_t.get() > 0 {
-                bo_t.set(bo_t.get() - 1);
-                set_status("PPSSPP: reconnecting…", &status_t, &status_label_t);
-                return glib::ControlFlow::Continue;
-            }
-            let m = { let mut ws = ws_t.borrow_mut(); poll(&mut ws) };
-            let connected = m.is_some();
-            if !connected { *ws_t.borrow_mut() = None; bo_t.set(9); }
-            set_status(if connected { "PPSSPP: connected" } else { "PPSSPP: not found (retrying)" }, &status_t, &status_label_t);
-            let m = m.unwrap_or_default();
-            if *state.borrow() != m {
-                *state.borrow_mut() = m;
-                area2.queue_draw();
-                area_s2.queue_draw();
+                let m = msg.unwrap_or_default();
+                if *state.borrow() != m {
+                    *state.borrow_mut() = m;
+                    area.queue_draw();
+                    area_s.queue_draw();
+                }
             }
             glib::ControlFlow::Continue
         });
