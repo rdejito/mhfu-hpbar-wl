@@ -9,7 +9,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use gtk4::{glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::rc::Rc;
@@ -24,6 +24,38 @@ const OFF_MAX: usize = 0x41E;
 const OFF_TMPL: usize = 0x4C8; // per-family template pointer (stable across quests)
 const W: f64 = 280.0;
 const H: f64 = 64.0;
+
+// ---------- settings (persisted to ~/.config/mhfu-hpbar/config.txt) ----------
+#[derive(Clone, Copy)]
+struct Cfg { poll_secs: u32, threshold: u16, show_small: bool }
+const DEFAULT_CFG: Cfg = Cfg { poll_secs: 1, threshold: 400, show_small: true };
+
+fn cfg_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/mhfu-hpbar/config.txt"))
+}
+fn load_cfg() -> Cfg {
+    let mut c = DEFAULT_CFG;
+    if let Some(p) = cfg_path() {
+        if let Ok(txt) = std::fs::read_to_string(&p) {
+            for line in txt.lines() {
+                let Some((k, v)) = line.split_once('=') else { continue };
+                match (k.trim(), v.trim()) {
+                    ("poll_secs", v) => if let Ok(n) = v.parse::<u32>() { c.poll_secs = n.clamp(1, 5); },
+                    ("threshold", v) => if let Ok(n) = v.parse::<u16>() { c.threshold = n.clamp(200, 1000); },
+                    ("show_small", v) => c.show_small = v == "true",
+                    _ => {}
+                }
+            }
+        }
+    }
+    c
+}
+fn save_cfg(c: &Cfg) {
+    if let Some(p) = cfg_path() {
+        if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+        let _ = std::fs::write(&p, format!("poll_secs={}\nthreshold={}\nshow_small={}\n", c.poll_secs, c.threshold, c.show_small));
+    }
+}
 
 fn name_for(tmpl: u32, id: u16, max: u16) -> String {
     // Prefer template pointer (+0x4C8): it distinguishes families that share +0x1A4.
@@ -158,28 +190,28 @@ fn poll(ws: &mut Option<Ws>) -> Option<Vec<Monster>> {
     Some(mons)
 }
 
-fn is_boss(m: &Monster) -> bool {
-    // Boss = large monster (max HP >= 400), plus Giadrome/Velocidrome as
+fn is_boss(m: &Monster, threshold: u16) -> bool {
+    // Boss = large monster (max HP >= threshold), plus Giadrome/Velocidrome as
     // semi-bosses: per FAQ 79232 they can have <400 max HP (Giadrome 320,
     // Velocidrome 360 in village quests) but still count as bosses.
-    m.max >= 400 || m.name == "Giadrome" || m.name == "Velocidrome"
+    m.max >= threshold || m.name == "Giadrome" || m.name == "Velocidrome"
 }
 
-fn boss(mons: &[Monster]) -> Option<&Monster> {
-    mons.iter().find(|m| is_boss(m))
+fn boss<'a>(mons: &'a [Monster], threshold: u16) -> Option<&'a Monster> {
+    mons.iter().find(|m| is_boss(m, threshold))
 }
 
-fn small_mobs(mons: &[Monster]) -> Vec<&Monster> {
-    mons.iter().filter(|m| !is_boss(m) && m.cur > 0).collect()
+fn small_mobs<'a>(mons: &'a [Monster], threshold: u16) -> Vec<&'a Monster> {
+    mons.iter().filter(|m| !is_boss(m, threshold) && m.cur > 0).collect()
 }
 
-fn draw(cr: &gtk4::cairo::Context, mons: &[Monster]) {
+fn draw(cr: &gtk4::cairo::Context, mons: &[Monster], threshold: u16) {
     cr.set_operator(gtk4::cairo::Operator::Source);
     cr.set_source_rgba(0.05, 0.05, 0.06, 0.82);
     cr.paint().ok();
     cr.set_operator(gtk4::cairo::Operator::Over);
     let (mut frac, mut col, mut text) = (0.0f64, (0.88, 0.32, 0.32), "waiting for PPSSPP / no boss".to_string());
-    if let Some(m) = boss(mons) {
+    if let Some(m) = boss(mons, threshold) {
         frac = m.cur as f64 / m.max as f64;
         col = if frac > 0.5 { (0.88, 0.32, 0.32) } else if frac > 0.25 { (0.88, 0.66, 0.32) } else { (0.32, 0.78, 0.47) };
         let cap = if m.cur > 0 && frac <= 0.25 { "  CAPTURE" } else { "" };
@@ -204,14 +236,14 @@ fn draw(cr: &gtk4::cairo::Context, mons: &[Monster]) {
     cr.show_text(&text).ok();
 }
 
-fn draw_small(cr: &gtk4::cairo::Context, mons: &[Monster]) {
+fn draw_small(cr: &gtk4::cairo::Context, mons: &[Monster], threshold: u16) {
     cr.set_operator(gtk4::cairo::Operator::Source);
     cr.set_source_rgba(0.05, 0.05, 0.06, 0.82);
     cr.paint().ok();
     cr.set_operator(gtk4::cairo::Operator::Over);
     cr.set_source_rgb(0.95, 0.95, 0.95);
     cr.select_font_face("JetBrains Mono", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
-    let small = small_mobs(mons);
+    let small = small_mobs(mons, threshold);
     if small.is_empty() {
         cr.set_font_size(11.0);
         cr.move_to(10.0, 24.0);
@@ -240,11 +272,12 @@ fn draw_small(cr: &gtk4::cairo::Context, mons: &[Monster]) {
 }
 
 fn main() {
+    let start_settings = std::env::args().any(|a| a == "--settings");
     let app = gtk4::Application::builder()
         .application_id("dev.mhfu.hpbar")
         .build();
 
-    app.connect_activate(|app| {
+    app.connect_activate(move |app| {
         // Make window background transparent so Cairo alpha shows through.
         let provider = gtk4::CssProvider::new();
         provider.load_from_data("window { background-color: transparent; background-image: none; }");
@@ -277,12 +310,21 @@ fn main() {
             }
         }
 
+        let cfg0 = load_cfg();
+        let poll_secs = Rc::new(Cell::new(cfg0.poll_secs));
+        let threshold = Rc::new(Cell::new(cfg0.threshold));
+        let show_small = Rc::new(Cell::new(cfg0.show_small));
+        let ws_shared: Rc<RefCell<Option<Ws>>> = Rc::new(RefCell::new(None));
+        let backoff_shared: Rc<Cell<u32>> = Rc::new(Cell::new(0));
+        let status_text: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+
         let state: Rc<RefCell<Vec<Monster>>> = Rc::new(RefCell::new(Vec::new()));
         let area = gtk4::DrawingArea::new();
         area.set_content_width(W as i32);
         area.set_content_height(H as i32);
         let st = state.clone();
-        area.set_draw_func(move |_, cr, _, _| draw(cr, &st.borrow()));
+        let th = threshold.clone();
+        area.set_draw_func(move |_, cr, _, _| draw(cr, &st.borrow(), th.get()));
         window.set_child(Some(&area));
 
         // second window: small monsters, below the boss bar
@@ -308,33 +350,128 @@ fn main() {
         area_s.set_content_width(W as i32);
         area_s.set_content_height(200);
         let st2 = state.clone();
-        area_s.set_draw_func(move |_, cr, _, _| draw_small(cr, &st2.borrow()));
+        let th2 = threshold.clone();
+        area_s.set_draw_func(move |_, cr, _, _| draw_small(cr, &st2.borrow(), th2.get()));
         window2.set_child(Some(&area_s));
 
-        // right-click to close (either window)
+
+        // ---------- settings window (normal window; right-click overlay or --settings) ----------
+        let settings = gtk4::ApplicationWindow::new(app);
+        settings.set_title(Some("MHFU HP Bar — Settings"));
+        settings.set_default_size(380, 260);
+        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        vbox.set_margin_top(16); vbox.set_margin_bottom(16);
+        vbox.set_margin_start(16); vbox.set_margin_end(16);
+        let status_label = gtk4::Label::new(Some("PPSSPP: …"));
+        status_label.set_xalign(0.0);
+        vbox.append(&status_label);
+
+        let save = |poll_secs: &Rc<Cell<u32>>, threshold: &Rc<Cell<u16>>, show_small: &Rc<Cell<bool>>| {
+            save_cfg(&Cfg { poll_secs: poll_secs.get(), threshold: threshold.get(), show_small: show_small.get() });
+        };
+        vbox.append(&gtk4::Label::new(Some("Poll interval (seconds):")));
+        let poll_adj = gtk4::Adjustment::new(poll_secs.get() as f64, 1.0, 5.0, 1.0, 1.0, 0.0);
+        let poll_scale = gtk4::Scale::new(gtk4::Orientation::Horizontal, Some(&poll_adj));
+        poll_scale.set_draw_value(true);
+        {
+            let poll_secs_c = poll_secs.clone(); let th_c = threshold.clone(); let ss_c = show_small.clone();
+            poll_scale.connect_value_changed(move |sc| {
+                poll_secs_c.set(sc.value().round() as u32);
+                save(&poll_secs_c, &th_c, &ss_c);
+            });
+        }
+        vbox.append(&poll_scale);
+
+        vbox.append(&gtk4::Label::new(Some("Boss threshold (max HP ≥):")));
+        let th_adj = gtk4::Adjustment::new(threshold.get() as f64, 200.0, 1000.0, 50.0, 50.0, 0.0);
+        let th_spin = gtk4::SpinButton::new(Some(&th_adj), 50.0, 0);
+        {
+            let poll_secs_c = poll_secs.clone(); let th_c = threshold.clone(); let ss_c = show_small.clone();
+            th_spin.connect_value_changed(move |sb| {
+                th_c.set(sb.value() as u16);
+                save(&poll_secs_c, &th_c, &ss_c);
+            });
+        }
+        vbox.append(&th_spin);
+
+        let small_check = gtk4::CheckButton::with_label("Show small-monster window");
+        small_check.set_active(show_small.get());
+        {
+            let poll_secs_c = poll_secs.clone(); let th_c = threshold.clone(); let ss_c = show_small.clone();
+            let w2 = window2.clone();
+            small_check.connect_toggled(move |cb| {
+                let on = cb.is_active();
+                ss_c.set(on);
+                w2.set_visible(on);
+                save(&poll_secs_c, &th_c, &ss_c);
+            });
+        }
+        vbox.append(&small_check);
+
+        let btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let reconnect_btn = gtk4::Button::with_label("Reconnect now");
+        {
+            let ws_c = ws_shared.clone(); let bo_c = backoff_shared.clone();
+            reconnect_btn.connect_clicked(move |_| {
+                *ws_c.borrow_mut() = None;
+                bo_c.set(0);
+            });
+        }
+        let quit_btn = gtk4::Button::with_label("Quit");
+        {
+            let app_c = app.clone();
+            quit_btn.connect_clicked(move |_| app_c.quit());
+        }
+        btn_row.append(&reconnect_btn);
+        btn_row.append(&quit_btn);
+        vbox.append(&btn_row);
+        vbox.append(&gtk4::Label::new(Some("Right-click the overlay to open this window.")));
+        settings.set_child(Some(&vbox));
+
+        // right-click either overlay window -> open settings (Quit is in there)
         for w in [&window, &window2] {
             let click = gtk4::GestureClick::new();
             click.set_button(3);
-            let app2 = app.clone();
-            click.connect_released(move |_, _, _, _| app2.quit());
+            let settings_c = settings.clone();
+            click.connect_released(move |_, _, _, _| settings_c.present());
             w.add_controller(click);
         }
 
         window.present();
-        window2.present();
+        if show_small.get() { window2.present(); }
+        if start_settings { settings.present(); }
 
-        // 1s poll -> redraw only on change
+        // 1s tick; actual PPSSPP poll every `poll_secs` -> redraw only on change
         let area2 = area.clone();
         let area_s2 = area_s.clone();
-        let mut ws: Option<Ws> = None;
-        let mut backoff: u32 = 0;
+        let ws_t = ws_shared.clone();
+        let bo_t = backoff_shared.clone();
+        let poll_t = poll_secs.clone();
+        let status_t = status_text.clone();
+        let status_label_t = status_label.clone();
+        let mut tick: u32 = 0;
         glib::timeout_add_seconds_local(1, move || {
             // PPSSPP's debugger leaks a handler thread per abruptly-closed
             // connection, so never reconnect-storm: on failure drop the
             // socket and wait 10s before retrying (one persistent conn).
-            if backoff > 0 { backoff -= 1; return glib::ControlFlow::Continue; }
-            let m = poll(&mut ws);
-            if m.is_none() { ws = None; backoff = 9; }
+            tick += 1;
+            if tick < poll_t.get() { return glib::ControlFlow::Continue; }
+            tick = 0;
+            let set_status = |txt: &str, status_t: &Rc<RefCell<String>>, lbl: &gtk4::Label| {
+                if *status_t.borrow() != txt {
+                    *status_t.borrow_mut() = txt.to_string();
+                    lbl.set_text(txt);
+                }
+            };
+            if bo_t.get() > 0 {
+                bo_t.set(bo_t.get() - 1);
+                set_status("PPSSPP: reconnecting…", &status_t, &status_label_t);
+                return glib::ControlFlow::Continue;
+            }
+            let m = { let mut ws = ws_t.borrow_mut(); poll(&mut ws) };
+            let connected = m.is_some();
+            if !connected { *ws_t.borrow_mut() = None; bo_t.set(9); }
+            set_status(if connected { "PPSSPP: connected" } else { "PPSSPP: not found (retrying)" }, &status_t, &status_label_t);
             let m = m.unwrap_or_default();
             if *state.borrow() != m {
                 *state.borrow_mut() = m;
@@ -345,5 +482,5 @@ fn main() {
         });
     });
 
-    app.run();
+    let _ = app.run_with_args(&[] as &[&str]);
 }

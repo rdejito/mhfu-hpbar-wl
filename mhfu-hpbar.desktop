@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MHFU HP Bar
+Comment=Live Monster Hunter Freedom Unite HP overlay for PPSSPP
+Exec=/home/rainiel/mhfu-hpbar-wl/target/release/mhfu-hpbar-wl
+Icon=utilities-system-monitor
+Terminal=false
+Categories=Utility;Game;
+StartupWMClass=dev.mhfu.hpbar

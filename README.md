@@ -4,9 +4,12 @@ Live Monster Hunter Freedom Unite (ULUS10391) HP overlay for PPSSPP on
 Wayland. GTK4 + wlr layer-shell window; reads monster HP via PPSSPP's
 WebSocket remote debugger (port 45593), polling once per second.
 
-- Boss bar: the large monster with the highest max HP (>= 400).
-- Small-mob window below it: up to 6 monsters under 400 max HP.
-- Right-click either window to close.
+- Boss bar: the large monster with the highest max HP (>= threshold,
+  default 400; Giadrome/Velocidrome always count as bosses).
+- Small-mob window below it: up to 6 monsters under the threshold.
+- Right-click either overlay window to open Settings (quit is in there);
+  or launch with `--settings`. Settings (poll interval, boss threshold,
+  small-window toggle) persist to `~/.config/mhfu-hpbar/config.txt`.
 
 ## Build & run
 
