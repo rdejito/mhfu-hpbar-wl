@@ -327,9 +327,14 @@ fn main() {
         let area2 = area.clone();
         let area_s2 = area_s.clone();
         let mut ws: Option<Ws> = None;
+        let mut backoff: u32 = 0;
         glib::timeout_add_seconds_local(1, move || {
+            // PPSSPP's debugger leaks a handler thread per abruptly-closed
+            // connection, so never reconnect-storm: on failure drop the
+            // socket and wait 10s before retrying (one persistent conn).
+            if backoff > 0 { backoff -= 1; return glib::ControlFlow::Continue; }
             let m = poll(&mut ws);
-            if m.is_none() { ws = None; }
+            if m.is_none() { ws = None; backoff = 9; }
             let m = m.unwrap_or_default();
             if *state.borrow() != m {
                 *state.borrow_mut() = m;
