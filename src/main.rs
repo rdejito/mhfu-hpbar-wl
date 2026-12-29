@@ -1,5 +1,8 @@
 // MHFU (vanilla ULUS10391) live monster HP overlay for PPSSPP — native Wayland.
-// GTK4 + wlr layer-shell window anchored top-right on PPSSPP's monitor.
+// GTK4 + wlr layer-shell windows that follow PPSSPP's window on Hyprland
+// (via `hyprctl`): positioned bottom-left inside it and visible only while
+// PPSSPP's workspace is active. Falls back to bottom-left of the monitor
+// at x>=1920 when PPSSPP/Hyprland can't be found.
 // Reads the fixed monster pointer array at 0x09C12240 (same array the ULUS-10391
 // HP Display cheat iterates) via PPSSPP's WebSocket remote debugger, bulk reads
 // only: 1 array read + 1 window read per live monster, 1 poll/sec, boss only.
@@ -58,7 +61,60 @@ fn save_cfg(c: &Cfg) {
     }
 }
 
-fn name_for(tmpl: u32, id: u16, max: u16) -> String {
+// ---------- PPSSPP window tracking (Hyprland via hyprctl) ----------
+#[derive(Clone, Debug, PartialEq)]
+struct WinInfo {
+    at: (i32, i32), size: (i32, i32),    // PPSSPP window rect (global coords)
+    mon_at: (i32, i32), mon_size: (i32, i32), // its monitor rect
+    visible: bool,                       // PPSSPP's workspace is active on that monitor
+}
+
+fn json_ints_after(s: &str, key: &str, from: usize) -> Option<(i32, i32)> {
+    // First two integers after `key` up to the closing ']' (e.g. `"at": [1923, 39]`).
+    let i = s[from..].find(key)? + from + key.len();
+    let end = s[i..].find(']')? + i;
+    let seg = &s[i..end];
+    let mut nums = seg.split(|c: char| !(c.is_ascii_digit() || c == '-')).filter(|t| !t.is_empty());
+    let a: i32 = nums.next()?.parse().ok()?;
+    let b: i32 = nums.next()?.parse().ok()?;
+    Some((a, b))
+}
+fn json_int_after(s: &str, key: &str, from: usize) -> Option<i32> {
+    let i = s[from..].find(key)? + from + key.len();
+    s[i..].trim_start_matches([' ', ':', '[']).split(|c: char| !c.is_ascii_digit() && c != '-').next()?.trim().parse().ok()
+}
+
+/// Locate PPSSPP among `hyprctl clients -j`; None if not running (or not Hyprland).
+fn track_ppsspp() -> Option<WinInfo> {
+    let out = std::process::Command::new("hyprctl").args(["clients", "-j"]).output().ok()?;
+    if !out.status.success() { return None; }
+    let s = String::from_utf8_lossy(&out.stdout);
+    let ci = s.find("\"PPSSPP")?;
+    // Window rect/workspace/monitor appear BEFORE "class" in hyprctl's JSON,
+    // so search backwards from the class key to this client object's start
+    // (a plain rfind('{') / rfind("address") would hit the nested
+    // "workspace" object instead; client objects start at 4-space indent).
+    let obj_start = s[..ci].rfind("{\n    \"address\": \"0x").unwrap_or(0);
+    let at = json_ints_after(&s, "\"at\":", obj_start)?;
+    let size = json_ints_after(&s, "\"size\":", obj_start)?;
+    let ws_id = { let w = obj_start + s[obj_start..ci].rfind("\"workspace\":")?; json_int_after(&s, "\"id\":", w)? };
+    let mon_id = { let w = obj_start + s[obj_start..ci].rfind("\"monitor\":")?; json_int_after(&s, "\"monitor\":", w)? };
+    // Active workspace per monitor -> whether PPSSPP's workspace is shown.
+    let mout = std::process::Command::new("hyprctl").args(["monitors", "-j"]).output().ok()?;
+    let ms = String::from_utf8_lossy(&mout.stdout);
+    let mut mon_at = (0, 0); let mut mon_size = (0, 0); let mut visible = false;
+    for chunk in ms.split("},{\n") {
+        if json_int_after(chunk, "\"id\":", 0) != Some(mon_id) { continue; }
+        mon_at = json_ints_after(chunk, "\"x\":", 0).unwrap_or((0, 0));
+        mon_size = (json_int_after(chunk, "\"width\":", 0).unwrap_or(0), json_int_after(chunk, "\"height\":", 0).unwrap_or(0));
+        visible = chunk.contains("\"activeWorkspace\"") && json_int_after(chunk, "\"id\":", chunk.find("\"activeWorkspace\"")?) == Some(ws_id);
+        break;
+    }
+    if mon_size.0 == 0 { return None; }
+    Some(WinInfo { at, size, mon_at, mon_size, visible })
+}
+
+fn name_for(tmpl: u32, id: u16, max: u16, f40c: u16, f450: u16) -> String {
     // Prefer template pointer (+0x4C8): it distinguishes families that share +0x1A4.
     match tmpl {
         0x09BFAB40 => "Bulldrome".into(),
@@ -67,18 +123,20 @@ fn name_for(tmpl: u32, id: u16, max: u16) -> String {
         0x09BEF380 if max >= 400 => "Blangonga".into(),
         0x09BEF380 => "Blango".into(),
         0x09BDB6B0 if max >= 300 => "Velocidrome".into(),
-        0x09BDB6B0 => "Velociprey".into(), // live: same tmpl/id/HP is Giaprey in snow areas; Velociprey elsewhere (area-dependent)
+        0x09BDB6B0 => "Genprey".into(), // live-corrected: desert specimens (id32, 80HP) are Genprey; same tmpl is Giaprey in snow / Velociprey elsewhere (area-dependent)
         0x09BE3150 if max >= 300 => "Velocidrome".into(), // verified live: 839 HP specimen
         0x09BE3150 => "Velociprey".into(),
-        0x09BDC370 if max < 100 => "Hornetaur".into(), // verified live: ground specimens at 40-50 HP
-        0x09BDC370 => "Vespoid".into(), // flying specimens at 100 HP
+        0x09BDC370 => "Vespoid".into(), // live-corrected: 32 HP winged specimen in-area is Vespoid, not Hornetaur (HP threshold was cross-quest noise)
         0x09D2CA30 => "Khezu".into(),
+        0x09D387F0 => "Yian Kut-Ku".into(), // live: Training School Yian Kut-Ku, id 48, 560 HP (was mislabeled Khezu via id fallback)
+        0x09BD6F88 => "Cephalos".into(), // live: desert pair, id 48, 240 HP — shares id 48 with Yian Kut-Ku, NOT a boss. Boss variant Cephadrome has a distinct (unmapped) template.
         0x09BE4180 => "Giadrome".into(), // verified live: id 32, 839 HP specimen
-        0x09BD9BF8 => "Aptonoth".into(), // verified live: id 28, 88-121 HP herbivores, not Popo
+        0x09BD9BF8 if f40c == 20 && f450 == 200 => "Apceros".into(), // desert specimens (verified vs Jungle Aptonoth: +0x40c=30/+0x450=50)
+        0x09BD9BF8 => "Aptonoth".into(),
         0x09BE6D10 => "Ice Block".into(),
         0x09BD53D8 if max < 80 => "Mosswine".into(),
         0x09BD53D8 => "Bullfango".into(),
-        0x09BD4598 => "Anteka".into(), // verified live: 27 HP specimens are Anteka, not Kelbi
+        0x09BD4598 => "Kelbi".into(), // live-corrected: 48 HP specimens in-area are Kelbi, not Anteka (snow-area variant shares this template)
         _ => match id {
             // Fallback by family id (+0x1A4) for unmapped templates.
             2 => "Ice Block".into(),
@@ -87,14 +145,14 @@ fn name_for(tmpl: u32, id: u16, max: u16) -> String {
             19 => "Bullfango".into(),
             34 if max < 400 => "Conga".into(),
             34 => "Congalala".into(),
-            24 if max < 100 => "Hornetaur".into(),
             24 => "Vespoid".into(),
             16 => "Felyne Forager".into(),
             23 => "Pointed Ears NPC".into(),
             42 => "Hermitaur".into(),
-            48 => "Khezu".into(),
+            // No id-48 fallback: id 48 is shared (verified Yian Kut-Ku tmpl 0x09D387F0 vs other tmpl 0x09BD6F88 specimens that are not Kut-Ku/bosses).
+            28 if f40c == 20 && f450 == 200 => "Apceros".into(),
             28 => "Aptonoth".into(),
-            26 => "Anteka".into(),
+            26 => "Kelbi".into(),
             _ => format!("Monster #{id}"),
         },
     }
@@ -183,10 +241,12 @@ fn poll(ws: &mut Option<Ws>) -> Option<Vec<Monster>> {
         let cur = u16::from_le_bytes(win[OFF_CUR - OFF_ID..OFF_CUR - OFF_ID + 2].try_into().unwrap());
         let max = u16::from_le_bytes(win[OFF_MAX - OFF_ID..OFF_MAX - OFF_ID + 2].try_into().unwrap());
         let tmpl = u32::from_le_bytes(win[OFF_TMPL - OFF_ID..OFF_TMPL - OFF_ID + 4].try_into().unwrap());
+        let f40c = u16::from_le_bytes(win[0x40C - OFF_ID..0x40C - OFF_ID + 2].try_into().unwrap());
+        let f450 = u16::from_le_bytes(win[0x450 - OFF_ID..0x450 - OFF_ID + 2].try_into().unwrap());
         if max == 0 || max > 60000 || cur > max { continue; }
         // Skip non-monster environmental objects.
         if tmpl == 0x09BE6D10 { continue; }
-        mons.push(Monster { name: name_for(tmpl, id, max), cur, max });
+        mons.push(Monster { name: name_for(tmpl, id, max, f40c, f450), cur, max });
     }
     mons.sort_by_key(|m| std::cmp::Reverse(m.max));
     Some(mons)
@@ -196,7 +256,7 @@ fn poll(ws: &mut Option<Ws>) -> Option<Vec<Monster>> {
 /// which can be <400 HP in village quests per FAQ 79232). Known small mobs
 /// are never bosses regardless of HP — at high rank common-mob HP can pass
 /// 400, so HP alone must not decide boss-ness for named monsters.
-const LARGE_NAMES: &[&str] = &["Bulldrome", "Congalala", "Blangonga", "Velocidrome", "Giadrome", "Khezu"];
+const LARGE_NAMES: &[&str] = &["Bulldrome", "Congalala", "Blangonga", "Velocidrome", "Giadrome", "Khezu", "Yian Kut-Ku"];
 
 fn is_boss(m: &Monster) -> bool {
     LARGE_NAMES.contains(&m.name.as_str())
@@ -461,9 +521,69 @@ fn main() {
                 }
             });
         }
+        // Track PPSSPP's window on a background thread (hyprctl each 250ms):
+        // keep the bars bottom-left inside it and hide them on other workspaces.
+        let (gtx, grx) = std::sync::mpsc::channel::<Option<WinInfo>>();
+        std::thread::spawn(move || loop {
+            if gtx.send(track_ppsspp()).is_err() { break; }
+            std::thread::sleep(Duration::from_millis(250));
+        });
+        let mut last_geom: Option<Option<WinInfo>> = None;
+        let win_c = window.clone(); let win2_c = window2.clone();
+        let show_small_c = show_small.clone();
         let status_t = status_text.clone();
         let status_label_t = status_label.clone();
         glib::timeout_add_local(Duration::from_millis(250), move || {
+            // --- follow PPSSPP's window ---
+            let mut geom: Option<Option<WinInfo>> = None;
+            while let Ok(g) = grx.try_recv() { geom = Some(g); }
+            if let Some(cur_opt) = geom {
+                if last_geom.as_ref() != Some(&cur_opt) {
+                    last_geom = Some(cur_opt.clone());
+                    match cur_opt {
+                        Some(cur) if cur.visible => {
+                            // Follow PPSSPP across monitors (e.g. to the laptop
+                            // screen): layer-shell windows stay on the monitor
+                            // they were mapped with unless we move them.
+                            if let Some(disp) = gtk4::gdk::Display::default() {
+                                for i in 0..disp.monitors().n_items() {
+                                    if let Some(mon) = disp.monitors().item(i).and_then(|o| o.downcast::<gtk4::gdk::Monitor>().ok()) {
+                                        let g = mon.geometry();
+                                        if g.x() == cur.mon_at.0 && g.y() == cur.mon_at.1 {
+                                            win_c.set_monitor(Some(&mon));
+                                            win2_c.set_monitor(Some(&mon));
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let left = (cur.at.0 - cur.mon_at.0 + 24).max(0);
+                            let mon_bottom = cur.mon_at.1 + cur.mon_size.1;
+                            let win_bottom = cur.at.1 + cur.size.1;
+                            let bottom = (mon_bottom - (win_bottom - 16)).max(0);
+                            let small_bottom = bottom + H as i32 + 8;
+                            win_c.set_margin(Edge::Left, left);
+                            win_c.set_margin(Edge::Bottom, bottom);
+                            win2_c.set_margin(Edge::Left, left);
+                            win2_c.set_margin(Edge::Bottom, small_bottom);
+                            win_c.set_visible(true);
+                            if show_small_c.get() { win2_c.set_visible(true); }
+                        }
+                        Some(_) => { // PPSSPP exists but its workspace is inactive
+                            win_c.set_visible(false);
+                            win2_c.set_visible(false);
+                        }
+                        None => { // no PPSSPP/Hyprland: fallback placement, always shown
+                            win_c.set_margin(Edge::Left, 24);
+                            win_c.set_margin(Edge::Bottom, 16);
+                            win2_c.set_margin(Edge::Left, 24);
+                            win2_c.set_margin(Edge::Bottom, 16 + H as i32 + 8);
+                            win_c.set_visible(true);
+                            if show_small_c.get() { win2_c.set_visible(true); }
+                        }
+                    }
+                }
+            }
             let mut latest: Option<Option<Vec<Monster>>> = None;
             while let Ok(msg) = rx.try_recv() { latest = Some(msg); }
             if let Some(msg) = latest {
